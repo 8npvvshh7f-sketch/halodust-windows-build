@@ -1,1 +1,85 @@
+name: Build Halodust Windows VST3
 
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Halodust-Windows-Ready.zip'
+      - '.github/workflows/windows-vst3.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-vst3:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Extract Halodust source
+        shell: pwsh
+        run: |
+          $sourceZip = Join-Path $env:GITHUB_WORKSPACE 'Halodust-Windows-Ready.zip'
+          if (-not (Test-Path $sourceZip)) {
+            throw "Could not find Halodust-Windows-Ready.zip in the repository root."
+          }
+          $extractRoot = Join-Path $env:RUNNER_TEMP 'halodust-source'
+          Expand-Archive -LiteralPath $sourceZip -DestinationPath $extractRoot -Force
+          $projectRoot = Join-Path $extractRoot 'Halodust-Windows-Ready'
+          if (-not (Test-Path (Join-Path $projectRoot 'CMakeLists.txt'))) {
+            throw "The archive did not contain Halodust-Windows-Ready/CMakeLists.txt."
+          }
+          "HALODUST_SOURCE=$projectRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          cmake --version
+          git --version
+          cl
+
+      - name: Configure Windows x64 VST3
+        shell: pwsh
+        run: >-
+          cmake -S "$env:HALODUST_SOURCE"
+          -B "$env:HALODUST_SOURCE\build-windows"
+          -G "Visual Studio 17 2022"
+          -A x64
+          -DHALODUST_TESTS=OFF
+
+      - name: Compile Halodust VST3
+        shell: pwsh
+        run: >-
+          cmake --build "$env:HALODUST_SOURCE\build-windows"
+          --config Release
+          --target Halodust_VST3
+          --parallel
+
+      - name: Package VST3 bundle
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:HALODUST_SOURCE 'build-windows'
+          $plugin = Get-ChildItem -LiteralPath $buildRoot -Directory -Filter 'Halodust.vst3' -Recurse | Select-Object -First 1
+          if (-not $plugin) {
+            throw "Build finished but Halodust.vst3 was not found under $buildRoot."
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'halodust-package'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -LiteralPath $plugin.FullName -Destination (Join-Path $stage 'Halodust.vst3') -Recurse -Force
+          $outputZip = Join-Path $env:GITHUB_WORKSPACE 'Halodust-Windows-VST3.zip'
+          Compress-Archive -LiteralPath (Join-Path $stage 'Halodust.vst3') -DestinationPath $outputZip -Force
+          Write-Host "Packaged plugin: $outputZip"
+
+      - name: Upload Windows VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Halodust-Windows-VST3
+          path: Halodust-Windows-VST3.zip
+          if-no-files-found: error
+          retention-days: 14
